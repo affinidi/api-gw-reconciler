@@ -298,7 +298,7 @@ export class ReconcileAPIGWLambda implements LambdaInterface {
       )
     }
 
-    if (!isAlphaNumeric(s3keyPrefix) && !isAlphaNumeric(pathPrefix)) {
+    if (!isAlphaNumeric(s3keyPrefix) || !isAlphaNumeric(pathPrefix)) {
       throw new Error(
         `pathPrefix or s3keyPrefix are not AlphaNumeric: ${pathPrefix}, ${s3keyPrefix} `,
       )
