@@ -18,6 +18,18 @@ const OPENAPI_MERGE_VERSION = '1.3.2'
 
 // const NODE_BUILD_VERSION = '18.16.0-alpine3.18'
 
+// Every action the workflows use, pinned to a full commit id (the version is in the comment), so a moved tag cannot
+// change what runs next to this repository's tokens. To update one: resolve the new tag to its commit, change both.
+const PINNED_ACTIONS: Record<string, string> = {
+  'actions/checkout': 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', // v4.4.0
+  'actions/setup-node': 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020', // v4.4.0
+  'actions/upload-artifact': 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', // v4.6.2
+  'actions/download-artifact': 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093', // v4.3.0
+  'peter-evans/create-pull-request': 'peter-evans/create-pull-request@c5a7806660adbe173f04e3e038b0ccdcd758773c', // v6.1.0
+  'hmarr/auto-approve-action': 'hmarr/auto-approve-action@24ec4c8cc344fe1cdde70ff37e55ace9e848a1d8', // v2.2.1
+  'amannn/action-semantic-pull-request': 'amannn/action-semantic-pull-request@e9fabac35e210fea40ca5b14c0da95a099eff26f', // v5.4.0
+}
+
 const project = new awscdk.AwsCdkConstructLibrary({
   defaultReleaseBranch: 'main',
   author: 'Marat Shakirov',
@@ -106,6 +118,11 @@ project.eslint?.addRules({
   ],
 })
 
+// The workflows projen writes itself (upgrade, auto-approve, pull-request-lint) ask this provider for their actions.
+for (const [action, pinned] of Object.entries(PINNED_ACTIONS)) {
+  project.github!.actions.set(action, pinned)
+}
+
 project.packageTask.reset()
 project.packageTask.exec('npx projen package-all')
 project.addPackageIgnore('.github')
@@ -117,8 +134,8 @@ const pr: Job = {
   name: 'test',
   runsOn: ['ubuntu-latest'],
   steps: [
-    { uses: 'actions/checkout@v4' },
-    { uses: 'actions/setup-node@v4', with: { 'node-version': MIN_NODE_VERSION } },
+    { uses: PINNED_ACTIONS['actions/checkout'] },
+    { uses: PINNED_ACTIONS['actions/setup-node'], with: { 'node-version': MIN_NODE_VERSION } },
     { run: 'npm ci' },
     { run: 'npm run lint' },
     { run: 'npm run test' },
@@ -150,12 +167,12 @@ const release: Job = {
   steps: [
     {
       name: 'Checkout',
-      uses: 'actions/checkout@v4',
+      uses: PINNED_ACTIONS['actions/checkout'],
       with: { 'persist-credentials': false },
     },
     {
       name: 'Setup Node.js',
-      uses: 'actions/setup-node@v4',
+      uses: PINNED_ACTIONS['actions/setup-node'],
       with: {
         'node-version': 20,
         'registry-url': 'https://registry.npmjs.org',
