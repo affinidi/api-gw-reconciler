@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Age-gate for the projen `upgrade` workflow (SEC-3901).
+ * Age-gate for the projen `upgrade` workflow.
  *
  * The daily upgrade opens a PR that is labelled `auto-approve`, so a dependency
  * version published minutes ago would be approved without a human looking at it.

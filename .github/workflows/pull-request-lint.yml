@@ -26,3 +26,5 @@ jobs:
             fix
             chore
           requireScope: false
+permissions:
+  contents: read

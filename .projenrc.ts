@@ -226,15 +226,13 @@ new JsonFile(project, '.releaserc.json', {
   },
 })
 
+// A reusable workflow from another repository must name a ref, so it is pinned to
+// a full commit id. It only reads the checkout and uses no secrets.
 const security: JobCallingReusableWorkflow = {
-  uses: 'affinidi/pipeline-security/.github/workflows/security-scanners.yml',
+  uses: 'affinidi/pipeline-security/.github/workflows/security-scanners.yml@562c63eebc9a465ef61c605d7eb6cc857d8a51b7',
   with: { 'config-path': '.github/labeler.yml' },
-  secrets: 'inherit',
   permissions: {
     contents: JobPermission.READ,
-    checks: JobPermission.READ,
-    statuses: JobPermission.READ,
-    securityEvents: JobPermission.WRITE,
   },
 }
 
@@ -249,7 +247,7 @@ security_workflow.addJobs({ security })
 
 project.github?.addDependabot()
 
-// SEC-3901: age-gate the auto-approved dependency upgrade PR. projen's `upgrade`
+// Age-gate the auto-approved dependency upgrade PR. projen's `upgrade`
 // workflow opens a PR labelled `auto-approve`, so a dependency version published
 // minutes ago would be approved with no human looking at it. Add a step to the
 // upgrade job that flags any direct dependency bumped to a version younger than
@@ -261,7 +259,7 @@ project.github?.addDependabot()
 // exist. Patched onto the generated workflow so it survives `npx projen`.
 const upgradeWorkflow = project.github?.tryFindWorkflow('upgrade')
 if (!upgradeWorkflow?.file) {
-  throw new Error('SEC-3901: could not find the generated `upgrade` workflow to patch')
+  throw new Error('could not find the generated `upgrade` workflow to patch')
 }
 upgradeWorkflow.file.patch(
   // Expose the gate result as a job output the `pr` job reads.
@@ -269,16 +267,24 @@ upgradeWorkflow.file.patch(
   // Run the age check after `projen upgrade` has bumped package.json. BASE_REF is
   // HEAD because the job checks out the branch and upgrades the working tree.
   JsonPatch.add('/jobs/upgrade/steps/-', {
-    name: 'Age-gate brand-new dependencies (SEC-3901)',
+    name: 'Age-gate brand-new dependencies',
     id: 'age_gate',
     env: { BASE_REF: 'HEAD' },
     run: 'node scripts/check-upgrade-age.mjs',
   }),
-  // Withhold auto-approve when a brand-new dependency is present.
+  // Label auto-approve only when the age check ran and found no new dependency.
+  // Expression && and || return an operand and '' counts as false, so the label
+  // must be the middle operand: `x && '' || 'auto-approve'` always gives auto-approve.
   JsonPatch.replace(
     '/jobs/pr/steps/4/with/labels',
-    "${{ needs.upgrade.outputs.has_new_deps == 'true' && '' || 'auto-approve' }}",
+    "${{ needs.upgrade.outputs.has_new_deps == 'false' && 'auto-approve' || '' }}",
   ),
 )
+
+// Every job states its own permissions. The workflow default is read-only on the
+// contents, so nothing falls back to the repository's default token access.
+for (const workflow of project.github?.workflows ?? []) {
+  workflow.file?.addOverride('permissions', { contents: 'read' })
+}
 
 project.synth()
