@@ -56,13 +56,54 @@ test('should merge only first security schema', () => {
 test('should merge response template for BAD_REQUEST', () => {
   const r = new ReconcileAPIGWLambda()
 
-  const testDefinitions = [testIamTemplatesDefinition] as OpenAPIDefinition[]
-  const mergedDefinition = r.merge(testSecurityDefinition as OpenAPIDefinition, headerSchema,  testDefinitions)
+  // The IAM definition carries the gateway responses, and it is the security definition (iam/openapi.json).
+  const testDefinitions = [testKmsDefinition] as OpenAPIDefinition[]
+  const mergedDefinition = r.merge(testIamTemplatesDefinition as OpenAPIDefinition, headerSchema, testDefinitions)
 
   expect(mergedDefinition).toBeDefined()
   expect(mergedDefinition['x-amazon-apigateway-gateway-responses']).toBeDefined()
   expect(mergedDefinition['x-amazon-apigateway-gateway-responses'].ACCESS_DENIED).toBeDefined()
   expect(mergedDefinition['x-amazon-apigateway-gateway-responses'].UNAUTHORIZED).toBeDefined()
+})
+
+/** A plain copy of a JSON fixture (a namespace import also carries a `default` key). */
+const copyOf = (fixture: object): Record<string, any> => {
+  const copy = JSON.parse(JSON.stringify(fixture))
+  delete copy.default
+  return copy
+}
+
+test('should ignore API-wide extensions in a service definition', () => {
+  const r = new ReconcileAPIGWLambda()
+
+  const service = {
+    ...copyOf(testKmsDefinition),
+    'x-amazon-apigateway-policy': {
+      Version: '2012-10-17',
+      Statement: [{ Effect: 'Allow', Principal: '*', Action: 'execute-api:Invoke', Resource: '*' }],
+    },
+    'x-amazon-apigateway-gateway-responses': { ACCESS_DENIED: { statusCode: 200 } },
+    'x-amazon-apigateway-binary-media-types': ['*/*'],
+  } as unknown as OpenAPIDefinition
+  const mergedDefinition = r.merge(testSecurityDefinition as OpenAPIDefinition, headerSchema, [service]) as any
+
+  expect(mergedDefinition['x-amazon-apigateway-policy']).toBeUndefined()
+  expect(mergedDefinition['x-amazon-apigateway-binary-media-types']).toBeUndefined()
+  expect(mergedDefinition['x-amazon-apigateway-gateway-responses'].ACCESS_DENIED).toBeUndefined()
+  // The service keeps its own paths and the extensions on its own operations.
+  expect(mergedDefinition.paths['kms/keys/{id}/sign-jwt'].post['x-amazon-apigateway-integration']).toBeDefined()
+})
+
+test('should keep API-wide extensions from the header definition', () => {
+  const r = new ReconcileAPIGWLambda()
+
+  const policy = { Version: '2012-10-17', Statement: [] }
+  const header = { ...headerSchema, 'x-amazon-apigateway-policy': policy } as unknown as OpenAPIDefinition
+  const mergedDefinition = r.merge(testSecurityDefinition as OpenAPIDefinition, header, [
+    testKmsDefinition as OpenAPIDefinition,
+  ]) as any
+
+  expect(mergedDefinition['x-amazon-apigateway-policy']).toEqual(policy)
 })
 
 test('should merge be unsuccessful on conflicting components', () => {

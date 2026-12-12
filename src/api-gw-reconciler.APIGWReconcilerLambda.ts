@@ -18,6 +18,7 @@ import { S3Event } from 'aws-lambda'
 import { merge as OpenAPImerge, isErrorResult, MergeInput } from 'openapi-merge'
 import { SingleMergeInput } from 'openapi-merge/dist/data'
 import {
+  API_WIDE_EXTENSION_PREFIX,
   DEFAULT_HEADER_SCHEMA_PATH,
   DEFAULT_MERGED_OPENAPI_PATH,
   DEFAULT_OPENAPI_INFO_METADATA_KEY,
@@ -158,7 +159,7 @@ export class ReconcileAPIGWLambda implements LambdaInterface {
     let mergeInputArray: MergeInput = definitions.map((d) => {
       const prefix = d.info[this.openapiInfoMetadataKey].pathPrefix
       const input: SingleMergeInput = {
-        oas: d,
+        oas: this.withoutApiWideExtensions(d),
         pathModification: { prepend: prefix },
         dispute: {
           prefix,
@@ -182,6 +183,24 @@ export class ReconcileAPIGWLambda implements LambdaInterface {
     const definitionWithDoc = this.addErroHandling(this.addDocumentationEndpoints(definition))
 
     return definitionWithDoc
+  }
+
+  /**
+   * A service definition without its root-level x-amazon-apigateway-* extensions. Those configure the whole REST API,
+   * which every service shares, so they come from the header and security definitions only. The service's paths, and
+   * the extensions on its own operations, are kept.
+   */
+  withoutApiWideExtensions(definition: OpenAPIDefinition): OpenAPIDefinition {
+    const dropped = Object.keys(definition).filter((key) => key.startsWith(API_WIDE_EXTENSION_PREFIX))
+    if (dropped.length === 0) {
+      return definition
+    }
+    this.logger.warn('Ignoring API-wide extensions in a service definition', { title: definition.info?.title, dropped })
+    const kept: Record<string, unknown> = { ...definition }
+    for (const key of dropped) {
+      delete kept[key]
+    }
+    return kept as OpenAPIDefinition
   }
 
   addErroHandling(definition: SwaggerV3WithAWSExtensions) {
