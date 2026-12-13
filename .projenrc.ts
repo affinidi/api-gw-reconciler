@@ -1,4 +1,4 @@
-import { javascript, awscdk, JsonFile, JsonPatch } from 'projen'
+import { javascript, awscdk, Component, JsonFile, JsonPatch, TaskStep, TestFailureBehavior } from 'projen'
 import { Job, JobCallingReusableWorkflow, JobPermission } from 'projen/lib/github/workflows-model'
 import { NpmAccess } from 'projen/lib/javascript'
 import { TrailingComma } from 'projen/lib/javascript/prettier'
@@ -266,21 +266,64 @@ project.github!.actions.set(
 // age-gate step logs which dependencies were held). Applying no label, rather
 // than a `needs-review` one, avoids failing PR creation on a label that may not
 // exist. Patched onto the generated workflow so it survives `npx projen`.
+//
+// The check must decide before any package code can run. Otherwise an install
+// script from a new version could change the check's result or the patch. So the
+// job does not run `npm ci` and `npx projen upgrade`. It runs the upgrade task's
+// steps itself: first the version resolver, which only edits package.json, then
+// the check, and only then the install and the rest of the task. Lifecycle
+// scripts stay off for every npm command in the job.
 const upgradeWorkflow = project.github?.tryFindWorkflow('upgrade')
-if (!upgradeWorkflow?.file) {
-  throw new Error('could not find the generated `upgrade` workflow to patch')
+const upgradeTask = project.tasks.tryFind('upgrade')
+if (!upgradeWorkflow?.file || !upgradeTask) {
+  throw new Error('could not find the generated `upgrade` workflow and task to patch')
 }
-upgradeWorkflow.file.patch(
+const upgradeFile = upgradeWorkflow.file
+
+// projen fills in the `upgrade` task's steps (its dependency lists) only at synthesis, so they are copied into the
+// workflow here, once every dependency is known.
+class AgeGateBeforeInstall extends Component {
+  public preSynthesize(): void {
+    const spec = upgradeTask!._renderSpec()
+    // The step list and the `npm update` command are lazy values; resolve them as projen does for tasks.json.
+    const lazy = (_key: string, value: unknown): unknown => (typeof value === 'function' ? value() : value)
+    const [resolveStep, ...installSteps]: TaskStep[] = JSON.parse(JSON.stringify(spec.steps ?? [], lazy))
+    if (!resolveStep?.exec?.startsWith('npx npm-check-updates') || installSteps.length === 0) {
+      throw new Error('the `upgrade` task no longer starts with the version resolver: review the age-gate order')
+    }
+    // Only plain steps are copied; a step with a condition, cwd, env or args fails the synth instead.
+    const installCommands = installSteps.map((step) => {
+      const { exec, spawn, ...rest } = step
+      if (Object.keys(rest).length === 0 && exec && !spawn) return exec
+      if (Object.keys(rest).length === 0 && spawn && !exec) return `npx projen ${spawn}`
+      throw new Error(`unexpected step in the \`upgrade\` task: ${JSON.stringify(step)}`)
+    })
+    const env = { ...spec.env, npm_config_ignore_scripts: 'true' }
+    upgradeFile.patch(
+      // Steps 2 and 3 are the generated install and upgrade. Fail the synth if that changes.
+      JsonPatch.test('/jobs/upgrade/steps/2/run', 'npm ci', TestFailureBehavior.FAIL_SYNTHESIS),
+      JsonPatch.test('/jobs/upgrade/steps/3/run', 'npx projen upgrade', TestFailureBehavior.FAIL_SYNTHESIS),
+      JsonPatch.replace('/jobs/upgrade/steps/2', { name: 'Resolve dependency upgrades', env, run: resolveStep.exec }),
+      // BASE_REF is HEAD because the job checks out the branch and upgrades the working tree.
+      JsonPatch.replace('/jobs/upgrade/steps/3', {
+        name: 'Age-gate brand-new dependencies',
+        id: 'age_gate',
+        env: { BASE_REF: 'HEAD' },
+        run: 'node scripts/check-upgrade-age.mjs',
+      }),
+      JsonPatch.add('/jobs/upgrade/steps/4', {
+        name: 'Install the upgraded dependencies',
+        env,
+        run: installCommands.join('\n'),
+      }),
+    )
+  }
+}
+new AgeGateBeforeInstall(project)
+
+upgradeFile.patch(
   // Expose the gate result as a job output the `pr` job reads.
   JsonPatch.add('/jobs/upgrade/outputs/has_new_deps', '${{ steps.age_gate.outputs.has_new_deps }}'),
-  // Run the age check after `projen upgrade` has bumped package.json. BASE_REF is
-  // HEAD because the job checks out the branch and upgrades the working tree.
-  JsonPatch.add('/jobs/upgrade/steps/-', {
-    name: 'Age-gate brand-new dependencies',
-    id: 'age_gate',
-    env: { BASE_REF: 'HEAD' },
-    run: 'node scripts/check-upgrade-age.mjs',
-  }),
   // Label auto-approve only when the age check ran and found no new dependency.
   // Expression && and || return an operand and '' counts as false, so the label
   // must be the middle operand: `x && '' || 'auto-approve'` always gives auto-approve.

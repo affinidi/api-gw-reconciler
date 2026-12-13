@@ -21,10 +21,25 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20.0.0
-      - name: Install dependencies
-        run: npm ci
-      - name: Upgrade dependencies
-        run: npx projen upgrade
+      - name: Resolve dependency upgrades
+        env:
+          CI: "0"
+          npm_config_ignore_scripts: "true"
+        run: npx npm-check-updates@16 --upgrade --target=minor --peer --dep=dev,peer,prod,optional --filter=@aws-lambda-powertools/commons,@semantic-release/exec,@semantic-release/git,@semantic-release/npm,@types/aws-lambda,@types/jest,cdk-nag,esbuild,eslint-config-prettier,eslint-import-resolver-typescript,eslint-plugin-import,eslint-plugin-prettier,jest,jsii-diff,jsii-docgen,jsii-pacmak,prettier,semantic-release,source-map-support,ts-jest,ts-node,typescript,@aws-lambda-powertools/logger,@aws-sdk/client-api-gateway,@aws-sdk/client-s3,atlassian-openapi
+      - name: Age-gate brand-new dependencies
+        id: age_gate
+        env:
+          BASE_REF: HEAD
+        run: node scripts/check-upgrade-age.mjs
+      - name: Install the upgraded dependencies
+        env:
+          CI: "0"
+          npm_config_ignore_scripts: "true"
+        run: |-
+          npm install
+          npm update @aws-cdk/integ-runner @aws-cdk/integ-tests-alpha @aws-lambda-powertools/commons @semantic-release/exec @semantic-release/git @semantic-release/npm @types/aws-lambda @types/jest @types/node @typescript-eslint/eslint-plugin @typescript-eslint/parser cdk-nag esbuild eslint-config-prettier eslint-import-resolver-typescript eslint-plugin-import eslint-plugin-prettier eslint jest jest-junit jsii-diff jsii-docgen jsii-pacmak jsii-rosetta jsii prettier projen semantic-release source-map-support ts-jest ts-node typescript @aws-lambda-powertools/logger @aws-sdk/client-api-gateway @aws-sdk/client-s3 atlassian-openapi openapi-merge aws-cdk-lib constructs
+          npx projen
+          npx projen post-upgrade
       - name: Find mutations
         id: create_patch
         run: |-
@@ -38,11 +53,6 @@ jobs:
           name: .repo.patch
           path: .repo.patch
           overwrite: true
-      - name: Age-gate brand-new dependencies
-        id: age_gate
-        env:
-          BASE_REF: HEAD
-        run: node scripts/check-upgrade-age.mjs
   pr:
     name: Create Pull Request
     needs: upgrade
