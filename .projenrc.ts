@@ -49,8 +49,10 @@ const project = new awscdk.AwsCdkConstructLibrary({
 
   autoApproveUpgrades: true,
 
+  // Auto-approve is for the bot's dependency upgrade PRs only. A person's PR always gets a human review, so no
+  // personal account is on this list.
   autoApproveOptions: {
-    allowedUsernames: ['github-actions[bot]', 'maratsh'],
+    allowedUsernames: ['github-actions[bot]'],
     label: 'auto-approve',
     secret: 'GITHUB_TOKEN',
   },
@@ -246,6 +248,13 @@ security_workflow.on({
 security_workflow.addJobs({ security })
 
 project.github?.addDependabot()
+
+// The auto-approve job holds a token that can approve pull requests, so its action runs from a fixed commit, not a
+// tag that can be moved. To update it: resolve the new tag to its commit and change both the id and the version.
+project.github!.actions.set(
+  'hmarr/auto-approve-action',
+  'hmarr/auto-approve-action@24ec4c8cc344fe1cdde70ff37e55ace9e848a1d8', // v2.2.1
+)
 
 // Age-gate the auto-approved dependency upgrade PR. projen's `upgrade`
 // workflow opens a PR labelled `auto-approve`, so a dependency version published
