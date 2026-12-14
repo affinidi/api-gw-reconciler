@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Age-gate for the projen `upgrade` workflow (SEC-3901).
+ * Age-gate for the projen `upgrade` workflow.
  *
  * The daily upgrade opens a PR that is labelled `auto-approve`, so a dependency
  * version published minutes ago would be approved without a human looking at it.
@@ -14,9 +14,10 @@
  * PR needs a human review instead. Fails closed: a version whose publish time
  * cannot be established is treated as new.
  *
- * Scope note: this checks DIRECT dependencies (package.json), which is what the
- * upgrade job chooses to adopt. Transitive/lockfile age-gating is a possible
- * follow-up.
+ * Scope note: this checks the DIRECT dependency ranges in package.json, which
+ * the version resolver rewrites. A direct dependency that `npm update` raises
+ * only in package-lock.json, and every transitive dependency, is not checked;
+ * lockfile age-gating is a possible follow-up.
  *
  * Env: BASE_REF (default origin/main), MAX_AGE_HOURS (default 48),
  *      GITHUB_OUTPUT (optional; the workflow sets it).
@@ -39,11 +40,8 @@ function depsOf(text) {
 }
 
 function readBase() {
-  try {
-    return execSync(`git show ${BASE}:package.json`, { encoding: 'utf8' })
-  } catch {
-    return '{}'
-  }
+  // No fallback: without the base package.json nothing would count as bumped, so an error fails closed below.
+  return execSync(`git show ${BASE}:package.json`, { encoding: 'utf8' })
 }
 
 async function publishedAt(name, version) {

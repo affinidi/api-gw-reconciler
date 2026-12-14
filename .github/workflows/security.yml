@@ -8,10 +8,8 @@ jobs:
   security:
     permissions:
       contents: read
-      checks: read
-      statuses: read
-      security-events: write
-    uses: affinidi/pipeline-security/.github/workflows/security-scanners.yml
+    uses: affinidi/pipeline-security/.github/workflows/security-scanners.yml@562c63eebc9a465ef61c605d7eb6cc857d8a51b7
     with:
       config-path: .github/labeler.yml
-    secrets: inherit
+permissions:
+  contents: read

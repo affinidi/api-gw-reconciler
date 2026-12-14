@@ -1,4 +1,4 @@
-import { javascript, awscdk, JsonFile, JsonPatch } from 'projen'
+import { javascript, awscdk, Component, JsonFile, JsonPatch, TaskStep, TestFailureBehavior } from 'projen'
 import { Job, JobCallingReusableWorkflow, JobPermission } from 'projen/lib/github/workflows-model'
 import { NpmAccess } from 'projen/lib/javascript'
 import { TrailingComma } from 'projen/lib/javascript/prettier'
@@ -49,8 +49,10 @@ const project = new awscdk.AwsCdkConstructLibrary({
 
   autoApproveUpgrades: true,
 
+  // Auto-approve is for the bot's dependency upgrade PRs only. A person's PR always gets a human review, so no
+  // personal account is on this list.
   autoApproveOptions: {
-    allowedUsernames: ['github-actions[bot]', 'maratsh'],
+    allowedUsernames: ['github-actions[bot]'],
     label: 'auto-approve',
     secret: 'GITHUB_TOKEN',
   },
@@ -226,15 +228,13 @@ new JsonFile(project, '.releaserc.json', {
   },
 })
 
+// A reusable workflow from another repository must name a ref, so it is pinned to
+// a full commit id. It only reads the checkout and uses no secrets.
 const security: JobCallingReusableWorkflow = {
-  uses: 'affinidi/pipeline-security/.github/workflows/security-scanners.yml',
+  uses: 'affinidi/pipeline-security/.github/workflows/security-scanners.yml@562c63eebc9a465ef61c605d7eb6cc857d8a51b7',
   with: { 'config-path': '.github/labeler.yml' },
-  secrets: 'inherit',
   permissions: {
     contents: JobPermission.READ,
-    checks: JobPermission.READ,
-    statuses: JobPermission.READ,
-    securityEvents: JobPermission.WRITE,
   },
 }
 
@@ -249,7 +249,14 @@ security_workflow.addJobs({ security })
 
 project.github?.addDependabot()
 
-// SEC-3901: age-gate the auto-approved dependency upgrade PR. projen's `upgrade`
+// The auto-approve job holds a token that can approve pull requests, so its action runs from a fixed commit, not a
+// tag that can be moved. To update it: resolve the new tag to its commit and change both the id and the version.
+project.github!.actions.set(
+  'hmarr/auto-approve-action',
+  'hmarr/auto-approve-action@24ec4c8cc344fe1cdde70ff37e55ace9e848a1d8', // v2.2.1
+)
+
+// Age-gate the auto-approved dependency upgrade PR. projen's `upgrade`
 // workflow opens a PR labelled `auto-approve`, so a dependency version published
 // minutes ago would be approved with no human looking at it. Add a step to the
 // upgrade job that flags any direct dependency bumped to a version younger than
@@ -259,26 +266,100 @@ project.github?.addDependabot()
 // age-gate step logs which dependencies were held). Applying no label, rather
 // than a `needs-review` one, avoids failing PR creation on a label that may not
 // exist. Patched onto the generated workflow so it survives `npx projen`.
+//
+// The check must decide before any project dependency is installed. Otherwise an
+// install script from a new version could change the check's result or the patch.
+// So the job does not run `npm ci` and `npx projen upgrade`. It runs the upgrade
+// task's steps itself: first the version resolver, which only edits package.json,
+// then the check, and only then the install and the rest of the task. Lifecycle
+// scripts stay off for every npm command in the job. The resolver itself
+// (npm-check-updates, fetched by npx) still runs before the check.
 const upgradeWorkflow = project.github?.tryFindWorkflow('upgrade')
-if (!upgradeWorkflow?.file) {
-  throw new Error('SEC-3901: could not find the generated `upgrade` workflow to patch')
+const upgradeTask = project.tasks.tryFind('upgrade')
+if (!upgradeWorkflow?.file || !upgradeTask) {
+  throw new Error('could not find the generated `upgrade` workflow and task to patch')
 }
-upgradeWorkflow.file.patch(
+const upgradeFile = upgradeWorkflow.file
+
+// projen fills in the `upgrade` task's steps (its dependency lists) only at synthesis, so they are copied into the
+// workflow here, once every dependency is known.
+class AgeGateBeforeInstall extends Component {
+  public preSynthesize(): void {
+    const spec = upgradeTask!._renderSpec()
+    // The step list and the `npm update` command are lazy values; resolve them as projen does for tasks.json.
+    const lazy = (_key: string, value: unknown): unknown => (typeof value === 'function' ? value() : value)
+    const [resolveStep, ...installSteps]: TaskStep[] = JSON.parse(JSON.stringify(spec.steps ?? [], lazy))
+    if (!resolveStep?.exec?.startsWith('npx npm-check-updates') || installSteps.length === 0) {
+      throw new Error('the `upgrade` task no longer starts with the version resolver: review the age-gate order')
+    }
+    // Only plain steps are copied; a step with a condition, cwd, env or args fails the synth instead.
+    const installCommands = installSteps.map((step) => {
+      const { exec, spawn, ...rest } = step
+      if (Object.keys(rest).length === 0 && exec && !spawn) return exec
+      if (Object.keys(rest).length === 0 && spawn && !exec) return `npx projen ${spawn}`
+      throw new Error(`unexpected step in the \`upgrade\` task: ${JSON.stringify(step)}`)
+    })
+    const env = { ...spec.env, npm_config_ignore_scripts: 'true' }
+    upgradeFile.patch(
+      // Steps 2 and 3 are the generated install and upgrade. Fail the synth if that changes.
+      JsonPatch.test('/jobs/upgrade/steps/2/run', 'npm ci', TestFailureBehavior.FAIL_SYNTHESIS),
+      JsonPatch.test('/jobs/upgrade/steps/3/run', 'npx projen upgrade', TestFailureBehavior.FAIL_SYNTHESIS),
+      JsonPatch.replace('/jobs/upgrade/steps/2', { name: 'Resolve dependency upgrades', env, run: resolveStep.exec }),
+      // BASE_REF is HEAD because the job checks out the branch and upgrades the working tree.
+      JsonPatch.replace('/jobs/upgrade/steps/3', {
+        name: 'Age-gate brand-new dependencies',
+        id: 'age_gate',
+        env: { BASE_REF: 'HEAD' },
+        run: 'node scripts/check-upgrade-age.mjs',
+      }),
+      JsonPatch.add('/jobs/upgrade/steps/4', {
+        name: 'Install the upgraded dependencies',
+        env,
+        run: installCommands.join('\n'),
+      }),
+    )
+  }
+}
+new AgeGateBeforeInstall(project)
+
+upgradeFile.patch(
   // Expose the gate result as a job output the `pr` job reads.
   JsonPatch.add('/jobs/upgrade/outputs/has_new_deps', '${{ steps.age_gate.outputs.has_new_deps }}'),
-  // Run the age check after `projen upgrade` has bumped package.json. BASE_REF is
-  // HEAD because the job checks out the branch and upgrades the working tree.
-  JsonPatch.add('/jobs/upgrade/steps/-', {
-    name: 'Age-gate brand-new dependencies (SEC-3901)',
-    id: 'age_gate',
-    env: { BASE_REF: 'HEAD' },
-    run: 'node scripts/check-upgrade-age.mjs',
-  }),
-  // Withhold auto-approve when a brand-new dependency is present.
+  // Label auto-approve only when the age check ran and found no new dependency.
+  // Expression && and || return an operand and '' counts as false, so the label
+  // must be the middle operand: `x && '' || 'auto-approve'` always gives auto-approve.
   JsonPatch.replace(
     '/jobs/pr/steps/4/with/labels',
-    "${{ needs.upgrade.outputs.has_new_deps == 'true' && '' || 'auto-approve' }}",
+    "${{ needs.upgrade.outputs.has_new_deps == 'false' && 'auto-approve' || '' }}",
   ),
 )
+
+// The label input only adds labels. An upgrade PR that is already open keeps `auto-approve` from an earlier clean
+// run, and the update below would then be approved. So when this run's check did not report 'false', take the label
+// off the open upgrade PR before updating it. A failed lookup or removal fails the job, so the PR is not updated.
+upgradeFile.patch(
+  JsonPatch.test('/jobs/pr/steps/4/name', 'Create Pull Request', TestFailureBehavior.FAIL_SYNTHESIS),
+  JsonPatch.add('/jobs/pr/steps/4', {
+    name: 'Withdraw auto-approve from the open upgrade PR',
+    if: "needs.upgrade.outputs.has_new_deps != 'false'",
+    env: { GH_TOKEN: '${{ secrets.PROJEN_GITHUB_TOKEN }}' },
+    run: [
+      'set -euo pipefail',
+      'numbers=$(gh pr list --repo "$GITHUB_REPOSITORY" --head github-actions/upgrade --state open --json number --jq \'.[].number\')',
+      'for number in $numbers; do',
+      '  labels=$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json labels --jq \'.labels[].name\')',
+      '  if grep -qx auto-approve <<< "$labels"; then',
+      '    gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --remove-label auto-approve',
+      '  fi',
+      'done',
+    ].join('\n'),
+  }),
+)
+
+// Every job states its own permissions. The workflow default is read-only on the
+// contents, so nothing falls back to the repository's default token access.
+for (const workflow of project.github?.workflows ?? []) {
+  workflow.file?.addOverride('permissions', { contents: 'read' })
+}
 
 project.synth()

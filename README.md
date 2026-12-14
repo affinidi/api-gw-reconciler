@@ -80,6 +80,8 @@ new BucketDeployment(this, 'openapiSchemaDeployment', {
 })
 ```
 
+Naming rule: the folder (`allowedApiPathPrefix`, the first segment of the key) and the definition's `info['x-reconciler'].pathPrefix` must each be at least 3 characters, letters and digits only, and the folder must start with the path prefix. A definition that breaks the rule stops the reconcile for every service until it is fixed, so check it before uploading.
+
 
 ## :carpentry_saw: How it works
 
