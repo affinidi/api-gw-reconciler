@@ -29,7 +29,7 @@ describe('service definition prefixes', () => {
 
   test('refuses a path prefix that is not alphanumeric', async () => {
     await expect(
-      lambdaServing(definitionFor('ab-')).retrieveOpenAPIDefinition({ Key: 'ab-x/openapi.json' }),
+      lambdaServing(definitionFor('ab-')).retrieveOpenAPIDefinition({ Key: 'abcx/openapi.json' }),
     ).rejects.toThrow('not AlphaNumeric')
   })
 })
