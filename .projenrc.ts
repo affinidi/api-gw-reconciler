@@ -18,9 +18,10 @@ const OPENAPI_MERGE_VERSION = '1.3.2'
 
 // const NODE_BUILD_VERSION = '18.16.0-alpine3.18'
 
-// Every action the workflows use, pinned to a full commit id (the version is in the comment), so a moved tag cannot
-// change what runs next to this repository's tokens. To update one: resolve the new tag to its commit, change both.
-const PINNED_ACTIONS: Record<string, string> = {
+// Every action the generated workflows use, pinned to a full commit id (the version is in the comment), so a moved
+// tag cannot change what runs next to this repository's tokens. To update one: resolve the new tag to its commit,
+// change both. The reusable security workflow called by the security job is not an action and is not in this map.
+const PINNED_ACTIONS = {
   'actions/checkout': 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', // v4.4.0
   'actions/setup-node': 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020', // v4.4.0
   'actions/upload-artifact': 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', // v4.6.2
@@ -28,7 +29,7 @@ const PINNED_ACTIONS: Record<string, string> = {
   'peter-evans/create-pull-request': 'peter-evans/create-pull-request@c5a7806660adbe173f04e3e038b0ccdcd758773c', // v6.1.0
   'hmarr/auto-approve-action': 'hmarr/auto-approve-action@24ec4c8cc344fe1cdde70ff37e55ace9e848a1d8', // v2.2.1
   'amannn/action-semantic-pull-request': 'amannn/action-semantic-pull-request@e9fabac35e210fea40ca5b14c0da95a099eff26f', // v5.4.0
-}
+} as const satisfies Record<string, string>
 
 const project = new awscdk.AwsCdkConstructLibrary({
   defaultReleaseBranch: 'main',

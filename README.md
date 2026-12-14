@@ -83,6 +83,11 @@ new BucketDeployment(this, 'openapiSchemaDeployment', {
 
 ## :carpentry_saw: How it works
 
+The reconciler merges every service definition in the bucket into one OpenAPI definition, puts each service's paths under its `pathPrefix`, and imports the result into the REST API.
+
+Settings of the whole REST API come only from the header (`openapiHeader`) and the security definition (`securitySchemaPath`): root-level `x-amazon-apigateway-*` keys (resource policy, gateway responses, request validators, binary media types and the rest), `servers` and the default `security` requirement.
+
+A service definition keeps `openapi`, `info`, `paths`, `components` and `tags` at its root. Its other root-level keys are ignored, with a warning in the reconciler's log. Its root-level `security` requirement is applied to its own operations that set none. An operation can name only a request validator that the header or the security definition defines; an unknown name is dropped, so the operation uses the default validator.
 
 Take a look into detailed [example](/examples/)
 

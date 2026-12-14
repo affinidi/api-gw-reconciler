@@ -159,23 +159,11 @@ class ReconcilerStack extends Stack {
             "pathPrefix": "demoservice"
           }
         },
-        "servers": [
-          {
-            "url": "/"
-          }
-        ],
         "security": [
           {
             "AwsSigV4": []
           }
         ],
-        "x-amazon-apigateway-request-validators": {
-          "basic": {
-            "validateRequestBody": true,
-            "validateRequestParameters": true
-          }
-        },
-        "x-amazon-apigateway-request-validator": "basic",
         "components": {
           "securitySchemes": {
             "AwsSigV4": {
