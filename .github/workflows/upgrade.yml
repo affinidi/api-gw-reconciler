@@ -74,6 +74,19 @@ jobs:
         run: |-
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
+      - name: Withdraw auto-approve from the open upgrade PR
+        if: needs.upgrade.outputs.has_new_deps != 'false'
+        env:
+          GH_TOKEN: ${{ secrets.PROJEN_GITHUB_TOKEN }}
+        run: |-
+          set -euo pipefail
+          numbers=$(gh pr list --repo "$GITHUB_REPOSITORY" --head github-actions/upgrade --state open --json number --jq '.[].number')
+          for number in $numbers; do
+            labels=$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+            if grep -qx auto-approve <<< "$labels"; then
+              gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --remove-label auto-approve
+            fi
+          done
       - name: Create Pull Request
         id: create-pr
         uses: peter-evans/create-pull-request@v6

@@ -267,12 +267,13 @@ project.github!.actions.set(
 // than a `needs-review` one, avoids failing PR creation on a label that may not
 // exist. Patched onto the generated workflow so it survives `npx projen`.
 //
-// The check must decide before any package code can run. Otherwise an install
-// script from a new version could change the check's result or the patch. So the
-// job does not run `npm ci` and `npx projen upgrade`. It runs the upgrade task's
-// steps itself: first the version resolver, which only edits package.json, then
-// the check, and only then the install and the rest of the task. Lifecycle
-// scripts stay off for every npm command in the job.
+// The check must decide before any project dependency is installed. Otherwise an
+// install script from a new version could change the check's result or the patch.
+// So the job does not run `npm ci` and `npx projen upgrade`. It runs the upgrade
+// task's steps itself: first the version resolver, which only edits package.json,
+// then the check, and only then the install and the rest of the task. Lifecycle
+// scripts stay off for every npm command in the job. The resolver itself
+// (npm-check-updates, fetched by npx) still runs before the check.
 const upgradeWorkflow = project.github?.tryFindWorkflow('upgrade')
 const upgradeTask = project.tasks.tryFind('upgrade')
 if (!upgradeWorkflow?.file || !upgradeTask) {
@@ -331,6 +332,28 @@ upgradeFile.patch(
     '/jobs/pr/steps/4/with/labels',
     "${{ needs.upgrade.outputs.has_new_deps == 'false' && 'auto-approve' || '' }}",
   ),
+)
+
+// The label input only adds labels. An upgrade PR that is already open keeps `auto-approve` from an earlier clean
+// run, and the update below would then be approved. So when this run's check did not report 'false', take the label
+// off the open upgrade PR before updating it. A failed lookup or removal fails the job, so the PR is not updated.
+upgradeFile.patch(
+  JsonPatch.test('/jobs/pr/steps/4/name', 'Create Pull Request', TestFailureBehavior.FAIL_SYNTHESIS),
+  JsonPatch.add('/jobs/pr/steps/4', {
+    name: 'Withdraw auto-approve from the open upgrade PR',
+    if: "needs.upgrade.outputs.has_new_deps != 'false'",
+    env: { GH_TOKEN: '${{ secrets.PROJEN_GITHUB_TOKEN }}' },
+    run: [
+      'set -euo pipefail',
+      'numbers=$(gh pr list --repo "$GITHUB_REPOSITORY" --head github-actions/upgrade --state open --json number --jq \'.[].number\')',
+      'for number in $numbers; do',
+      '  labels=$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json labels --jq \'.labels[].name\')',
+      '  if grep -qx auto-approve <<< "$labels"; then',
+      '    gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --remove-label auto-approve',
+      '  fi',
+      'done',
+    ].join('\n'),
+  }),
 )
 
 // Every job states its own permissions. The workflow default is read-only on the

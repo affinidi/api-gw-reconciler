@@ -45,7 +45,7 @@ describe('upgrade workflow order', () => {
   const steps = upgradeJobSteps(workflow)
   const installs = (step: string): boolean => /\bnpm (ci|i|install|update|exec|run)\b|\bnpx projen\b/.test(step)
 
-  test('runs the age check before anything is installed', () => {
+  test('runs the age check before any project dependency is installed', () => {
     const gate = steps.findIndex((step) => /^\s*id: age_gate$/m.test(step))
     const firstInstall = steps.findIndex(installs)
     expect(gate).toBeGreaterThan(-1)
@@ -75,5 +75,43 @@ describe('upgrade workflow order', () => {
     for (const step of npmSteps) {
       expect(step).toMatch(/^\s*npm_config_ignore_scripts: "true"$/m)
     }
+  })
+})
+
+// The pr job's steps in order, each as its YAML text.
+const prJobSteps = (workflow: string): string[] => {
+  const job = /\n {2}pr:\n([\s\S]*?)\npermissions:/.exec(workflow)?.[1]
+  if (!job) {
+    throw new Error('pr job not found')
+  }
+  return job.split(/\n {6}- /).slice(1)
+}
+
+// Reads the one shape the withdraw step uses: `needs.upgrade.outputs.has_new_deps != '<value>'`.
+const runsFor = (step: string, hasNewDeps: string): boolean => {
+  const match = /^\s*if: needs\.upgrade\.outputs\.has_new_deps != '([^']*)'$/m.exec(step)
+  if (!match) {
+    throw new Error(`unexpected condition in: ${step}`)
+  }
+  return hasNewDeps !== match[1]
+}
+
+describe('upgrade workflow on an upgrade PR that is already open', () => {
+  const workflow = readFileSync(join(__dirname, '..', '.github', 'workflows', 'upgrade.yml'), 'utf8')
+  const steps = prJobSteps(workflow)
+  const withdraw = steps.findIndex((step) => /--remove-label auto-approve/.test(step))
+  const createPr = steps.findIndex((step) => step.startsWith('name: Create Pull Request'))
+
+  test('takes auto-approve off the open upgrade PR before updating it', () => {
+    expect(withdraw).toBeGreaterThan(-1)
+    expect(createPr).toBeGreaterThan(withdraw)
+    expect(steps[withdraw]).toMatch(/--head github-actions\/upgrade --state open/)
+    expect(steps[withdraw]).toMatch(/set -euo pipefail/)
+  })
+
+  test('withdraws it unless the age check reported no new dependency', () => {
+    expect(runsFor(steps[withdraw] ?? '', 'true')).toBe(true)
+    expect(runsFor(steps[withdraw] ?? '', '')).toBe(true)
+    expect(runsFor(steps[withdraw] ?? '', 'false')).toBe(false)
   })
 })
