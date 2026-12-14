@@ -17,6 +17,13 @@ export const DEFAULT_MERGED_OPENAPI_PATH = 'openapi/swagger.json'
 export const DEFAULT_SECURITY_SCHEMA_PATH = 'iam/openapi.json'
 export const DEFAULT_OPENAPI_INFO_METADATA_KEY = 'x-reconciler'
 
+/**
+ * The root-level keys a service definition may set. Every other root-level key (servers, security,
+ * x-amazon-apigateway-* and the rest) describes the whole REST API, so it is taken from the header and security
+ * definitions only.
+ */
+export const SERVICE_ROOT_KEYS = ['openapi', 'info', 'paths', 'components', 'tags']
+
 export const LOG_JSON_IDENT = 4
 export const MINIMUM_PREFIX_LENGHT = 3
 export const RECONCILER_LAMBDA_TIMEOUT_IN_SECONDS = 30

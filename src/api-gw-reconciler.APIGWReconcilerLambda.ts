@@ -23,6 +23,7 @@ import {
   DEFAULT_OPENAPI_INFO_METADATA_KEY,
   LOG_JSON_IDENT,
   MINIMUM_PREFIX_LENGHT,
+  SERVICE_ROOT_KEYS,
 } from './constants'
 import { OpenAPIDefinitionHeader } from './types'
 
@@ -158,7 +159,7 @@ export class ReconcileAPIGWLambda implements LambdaInterface {
     let mergeInputArray: MergeInput = definitions.map((d) => {
       const prefix = d.info[this.openapiInfoMetadataKey].pathPrefix
       const input: SingleMergeInput = {
-        oas: d,
+        oas: this.withoutApiWideSettings(d),
         pathModification: { prepend: prefix },
         dispute: {
           prefix,
@@ -175,13 +176,79 @@ export class ReconcileAPIGWLambda implements LambdaInterface {
       this.logger.info('Merge Success!')
     }
 
-    const definition = mergeResult.output as SwaggerV3WithAWSExtensions
+    const definition = this.withoutUnknownRequestValidators(mergeResult.output as SwaggerV3WithAWSExtensions)
     definition['x-tagGroups'] = tagGroups
     this.logger.debug(JSON.stringify({ 'merged definition': definition }, null, LOG_JSON_IDENT))
 
     const definitionWithDoc = this.addErroHandling(this.addDocumentationEndpoints(definition))
 
     return definitionWithDoc
+  }
+
+  /**
+   * The part of a service definition that belongs to the service.
+   *
+   * Only openapi, info, paths, components and tags are kept at the root. Every other root-level key (servers,
+   * security, x-amazon-apigateway-* and the rest) describes the whole REST API, which every service shares, so it
+   * comes from the header and security definitions only. A root-level security requirement is copied onto the
+   * service's own operations that set none, so it still applies to them, and to nothing else.
+   */
+  withoutApiWideSettings(definition: OpenAPIDefinition): OpenAPIDefinition {
+    const source = definition as unknown as Record<string, unknown>
+    const kept: Record<string, unknown> = {}
+    const dropped: string[] = []
+    for (const [key, value] of Object.entries(source)) {
+      if (SERVICE_ROOT_KEYS.includes(key)) {
+        kept[key] = value
+      } else {
+        dropped.push(key)
+      }
+    }
+    if (Array.isArray(source.security)) {
+      kept.paths = withDefaultSecurity(definition.paths, source.security)
+    }
+    if (dropped.length > 0) {
+      this.logger.warn('Ignoring API-wide settings in a service definition', {
+        pathPrefix: clip(definition.info?.[this.openapiInfoMetadataKey]?.pathPrefix),
+        title: clip(definition.info?.title),
+        dropped: dropped.slice(0, MAX_LOGGED_KEYS).map(clip),
+        droppedCount: dropped.length,
+      })
+    }
+    return kept as unknown as OpenAPIDefinition
+  }
+
+  /**
+   * The merged definition without operation references to request validators it does not define. A service can no
+   * longer define validators (see withoutApiWideSettings), and one unknown name would make the import fail for every
+   * service. The operation then uses the API's default validator.
+   */
+  withoutUnknownRequestValidators(definition: SwaggerV3WithAWSExtensions): SwaggerV3WithAWSExtensions {
+    const merged = definition as unknown as Record<string, any>
+    const validators = merged[REQUEST_VALIDATORS_KEY] ?? {}
+    const unknown: string[] = []
+    const paths = Object.fromEntries(
+      Object.entries(definition.paths ?? {}).map(([path, item]) => [
+        path,
+        mapOperations(item, (operation) => {
+          const name = operation[REQUEST_VALIDATOR_KEY]
+          if (name === undefined || Object.prototype.hasOwnProperty.call(validators, name)) {
+            return operation
+          }
+          unknown.push(path)
+          const { [REQUEST_VALIDATOR_KEY]: _unknownValidator, ...rest } = operation
+          return rest
+        }),
+      ]),
+    )
+    if (unknown.length === 0) {
+      return definition
+    }
+    this.logger.warn('Ignoring unknown request validator names on operations', {
+      paths: unknown.slice(0, MAX_LOGGED_KEYS).map(clip),
+      count: unknown.length,
+    })
+    return { ...definition, paths } as SwaggerV3WithAWSExtensions
   }
 
   addErroHandling(definition: SwaggerV3WithAWSExtensions) {
@@ -333,6 +400,50 @@ export class ReconcileAPIGWLambda implements LambdaInterface {
     return Array.from(tags)
   }
 }
+
+const MAX_LOGGED_KEYS = 20
+const MAX_LOGGED_LENGTH = 128
+const REQUEST_VALIDATOR_KEY = 'x-amazon-apigateway-request-validator'
+const REQUEST_VALIDATORS_KEY = 'x-amazon-apigateway-request-validators'
+const OPERATION_KEYS = [
+  'get',
+  'put',
+  'post',
+  'delete',
+  'options',
+  'head',
+  'patch',
+  'trace',
+  'x-amazon-apigateway-any-method',
+]
+
+/** A value for a log line: a string cut to 128 characters, anything else left out. */
+const clip = (value: unknown): string | undefined =>
+  typeof value === 'string' ? value.slice(0, MAX_LOGGED_LENGTH) : undefined
+
+/** A path item with each operation replaced by what `change` returns. Other keys are kept as they are. */
+const mapOperations = (item: any, change: (operation: Record<string, any>) => Record<string, any>): any =>
+  item && typeof item === 'object'
+    ? Object.fromEntries(
+        Object.entries(item).map(([key, value]) => [
+          key,
+          OPERATION_KEYS.includes(key) && value && typeof value === 'object'
+            ? change(value as Record<string, any>)
+            : value,
+        ]),
+      )
+    : item
+
+/** Paths whose operations without a security requirement of their own get a copy of `security`. */
+const withDefaultSecurity = (paths: Swagger.Paths | undefined, security: unknown[]): Swagger.Paths =>
+  Object.fromEntries(
+    Object.entries(paths ?? {}).map(([path, item]) => [
+      path,
+      mapOperations(item, (operation) =>
+        'security' in operation ? operation : { ...operation, security: JSON.parse(JSON.stringify(security)) },
+      ),
+    ]),
+  )
 
 const isAlphaNumeric = (s: string) => /^[a-z0-9]+$/i.test(s)
 

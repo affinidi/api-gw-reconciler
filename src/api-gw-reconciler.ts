@@ -51,6 +51,10 @@ export interface IAPIGWReconcilerProps {
   /**
    * security schema path
    * this schema configures authorizers in API gw
+   *
+   * Settings of the whole REST API (root-level x-amazon-apigateway-* keys, servers and the default security
+   * requirement) are read from this definition and the header only. A service definition keeps only openapi, info,
+   * paths, components and tags at its root; its root-level security requirement applies to its own operations.
    * @default "iam/openapi.json"
    */
   securitySchemaPath?: string
@@ -74,7 +78,11 @@ export interface IAPIGWReconcilerProps {
   apiDocPathPrefix?: string
 
   /**
-   * Default schema, defines title, description, version
+   * Default schema, defines title, description, version.
+   *
+   * It may also set settings of the whole REST API (root-level x-amazon-apigateway-* keys, servers and the default
+   * security requirement). Those are read from this header and the security schema only, never from a service
+   * definition.
    */
   openapiHeader?: OpenAPIDefinitionHeader
 }
